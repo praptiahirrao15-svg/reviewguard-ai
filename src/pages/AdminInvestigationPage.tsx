@@ -10,6 +10,7 @@ import { ScoreRing } from '../components/common/ScoreRing'
 import { supabase } from '../lib/supabase'
 import { date } from '../lib/utils'
 import { analyzeReview } from '../services/reviews'
+import { ADMIN_INVESTIGATION_REVIEW_SELECT } from '../services/admin'
 import type { Label, ModerationLog, Review, TrustHistory } from '../types'
 import { adminDecisionSchema, type AdminDecisionForm } from '../validation/admin'
 
@@ -42,7 +43,7 @@ export default function AdminInvestigationPage() {
   async function load() {
     if (!reviewId) return
     setLoading(true)
-    const reviewResult = await supabase.from('reviews').select('*,products(*),profiles!reviews_user_id_fkey(full_name,email,credibility_score,created_at,account_status)').eq('id', reviewId).single()
+    const reviewResult = await supabase.from('reviews').select(ADMIN_INVESTIGATION_REVIEW_SELECT).eq('id', reviewId).single()
     if (reviewResult.error || !reviewResult.data) { setError('The review could not be loaded.'); setLoading(false); return }
     const item = reviewResult.data as Review
     const [featureResult, decisionResult, logResult, historyResult, similarResult] = await Promise.all([
