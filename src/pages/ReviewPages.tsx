@@ -1,6 +1,6 @@
 import { AlertTriangle, ArrowLeft, CheckCircle2, Info, LoaderCircle, RefreshCw, ShieldAlert, Star } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { Controller, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { reviewSchema, type ReviewFormData } from '../validation/review'
@@ -13,6 +13,7 @@ import { ReviewCard } from '../components/reviews/ReviewCard'
 import { analyzeReview, createReview, getOwnReviews, getReview } from '../services/reviews'
 import { getProduct, getTrustHistory } from '../services/products'
 import { date } from '../lib/utils'
+import { PurchaseStatus, RatingInput } from '../components/reviews/ReviewFormFields'
 
 interface ExplanationView {
   explanationSummary?: string
@@ -31,8 +32,8 @@ export function SubmitReviewPage() {
   const [loading, setLoading] = useState(true)
   const [phase, setPhase] = useState('')
   const [failure, setFailure] = useState('')
-  const { register, handleSubmit, formState: { errors, isSubmitting }, watch } = useForm<ReviewFormData>({
-    resolver: zodResolver(reviewSchema), defaultValues: { rating: 5, title: '', review_text: '' },
+  const { control, register, handleSubmit, formState: { errors, isSubmitting }, watch } = useForm<ReviewFormData>({
+    resolver: zodResolver(reviewSchema), defaultValues: { rating: undefined, title: '', review_text: '' },
   })
 
   useEffect(() => {
@@ -66,9 +67,9 @@ export function SubmitReviewPage() {
   if (!product) return <div className="page empty">{failure || 'Product not found.'}</div>
   return <section className="page narrow">
     <Link className="back" to={`/products/${productId}`}><ArrowLeft/> Back to product</Link>
-    <div className="review-product"><img src={product.image_url} alt=""/><div><p className="eyebrow">Write a review</p><h1>{product.name}</h1><span className={purchaseId ? 'verified' : 'badge amber'}>{purchaseId ? 'Verified purchase' : 'Purchase not verified'}</span></div></div>
+    <div className="review-product"><img src={product.image_url} alt=""/><div><p className="eyebrow">Write a review</p><h1>{product.name}</h1><PurchaseStatus purchaseId={purchaseId}/></div></div>
     <form className="form review-form" onSubmit={handleSubmit(submit)}>
-      <fieldset><legend>Rating</legend><div className="rating-options">{[1, 2, 3, 4, 5].map(number => <label key={number}><input type="radio" value={number} {...register('rating', { valueAsNumber: true })}/><span><Star size={16}/>{number}</span></label>)}</div>{errors.rating && <small className="field-error">{errors.rating.message}</small>}</fieldset>
+      <Controller name="rating" control={control} render={({ field }) => <RatingInput value={field.value} onChange={field.onChange} error={errors.rating?.message}/>}/>
       <label>Review title<input {...register('title')} maxLength={100} placeholder="Summarise your experience"/>{errors.title && <small className="field-error">{errors.title.message}</small>}</label>
       <label>Your review<textarea rows={8} {...register('review_text')} maxLength={3000} placeholder="What did you use it for? What worked well or fell short?"/><span className="counter">{watch('review_text')?.length || 0}/3000</span>{errors.review_text && <small className="field-error">{errors.review_text.message}</small>}</label>
       <div className="notice"><Info/> Negative, short, or imperfectly written reviews are not automatically considered fake.</div>
