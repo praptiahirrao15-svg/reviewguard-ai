@@ -2,6 +2,26 @@
 
 # dependencies
 node_modules/
+.env
+.env.*
+!.env.example
+dist/
+coverage/
+.vite-*.log
+*.log
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# Supabase CLI local linkage and runtime state
+supabase/.temp/
+
+# IDE and editor-local files
+.idea/
+.history/
+.fleet/
 
 # Expo
 .expo/

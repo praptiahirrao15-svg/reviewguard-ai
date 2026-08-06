@@ -1,0 +1,1 @@
+export function reviewSubmissionError(error:{code?:string;message?:string}){if(error.code==='23505'||error.message?.toLowerCase().includes('duplicate'))return'You have already reviewed this product.';return'Your review could not be saved. Please try again.'}
