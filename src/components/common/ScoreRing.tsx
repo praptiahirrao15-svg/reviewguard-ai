@@ -1,0 +1,2 @@
+import {clamp} from '../../lib/utils'
+export function ScoreRing({score,size='md'}:{score:number;size?:'sm'|'md'|'lg'}){const c=clamp(score),color=c>=80?'#16a34a':c>=60?'#0d9488':c>=40?'#d97706':'#dc2626';return <div className={`score ${size}`} style={{background:`conic-gradient(${color} ${c*3.6}deg,#e2e8f0 0)`}} aria-label={`Trust score ${c} out of 100`}><div><strong>{Math.round(c)}</strong><small>/100</small></div></div>}

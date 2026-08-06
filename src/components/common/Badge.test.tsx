@@ -1,0 +1,1 @@
+import{render,screen}from'@testing-library/react';import{ClassificationBadge}from'./Badge';it('renders a readable classification',()=>{render(<ClassificationBadge label="likely_fake"/>);expect(screen.getByText('likely fake')).toBeInTheDocument()})

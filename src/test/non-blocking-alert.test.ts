@@ -1,0 +1,1 @@
+import{expect,it,vi}from'vitest';import{deliverAlertWithoutBlocking}from'../../supabase/functions/_shared/non-blocking-alert';it('does not propagate Resend delivery failures into analysis',async()=>{const resend=vi.fn().mockRejectedValue(new Error('Resend unavailable'));await expect(deliverAlertWithoutBlocking(resend)).resolves.toBe(false)})
