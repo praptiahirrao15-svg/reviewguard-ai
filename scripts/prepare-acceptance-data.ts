@@ -29,6 +29,8 @@ const ids = {
 }
 
 const service = createClient(url, serviceKey, { auth: { autoRefreshToken: false, persistSession: false } })
+const projectReference = new URL(url).hostname.split('.')[0]
+console.log(`Supabase project confirmed: ${projectReference}`)
 
 async function functionError(label: string, error: unknown) {
   const context = (error as { context?: Response })?.context
@@ -48,6 +50,7 @@ const administrator = await profileId(adminEmail)
 if (customer.role !== 'customer' || seller.role !== 'seller' || administrator.role !== 'admin') {
   throw new Error('Test account roles are not ready.')
 }
+console.log(`Test seller found: ${seller.id}`)
 
 const { data: category, error: categoryError } = await service.from('categories').select('id').order('created_at').limit(1).single()
 if (categoryError) throw categoryError
@@ -70,6 +73,14 @@ const products = [
 ]
 const { error: productsError } = await service.from('products').upsert(products, { onConflict: 'id' })
 if (productsError) throw productsError
+console.log(`Acceptance product upserted: ${ids.assignedProduct}`)
+const { data: verifiedProduct, error: productVerificationError } = await service
+  .from('products').select('id,name,is_active,seller_id').eq('id', ids.assignedProduct).single()
+if (productVerificationError) throw productVerificationError
+if (verifiedProduct.name !== 'Phase 1 Customer Acceptance Product' || !verifiedProduct.is_active || verifiedProduct.seller_id !== seller.id) {
+  throw new Error('Acceptance product verification failed.')
+}
+console.log(`Product verified: ${verifiedProduct.id}`)
 
 const { error: purchaseError } = await service.from('purchases').upsert({
   id: ids.assignedPurchase,
@@ -80,6 +91,7 @@ const { error: purchaseError } = await service.from('purchases').upsert({
   status: 'completed',
 }, { onConflict: 'id' })
 if (purchaseError) throw purchaseError
+console.log(`Purchase prepared: ${ids.assignedPurchase}`)
 
 const { count: assignedReviewCount, error: assignedReviewError } = await service
   .from('reviews').select('id', { count: 'exact', head: true })
@@ -141,6 +153,7 @@ const { error: flagError } = await adminClient.rpc('moderate_review', {
   moderation_notes: 'Prepared for Phase 1 administrator browser acceptance.',
 })
 if (flagError) throw flagError
+console.log(`Flagged review prepared: ${ids.flaggedReview}`)
 
 await new Promise(resolve => setTimeout(resolve, 2500))
 const firstAlert = await adminClient.functions.invoke('send-review-alert', { body: { reviewId: ids.flaggedReview, alertType: 'model_probability_threshold' } })
@@ -190,3 +203,4 @@ console.log(JSON.stringify({
   duplicateAlertStatus: duplicateAlert.data?.delivery_status,
   classificationSettings: settingsResult.data,
 }, null, 2))
+console.log('Acceptance data preparation completed.')
