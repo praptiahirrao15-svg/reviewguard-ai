@@ -22,7 +22,7 @@ describe('reviewer and product anomaly snapshots', () => {
   })
 
   it('applies minimum-review safeguards', () => {
-    const value = calculateAnomalySnapshot(input({ productHistory: history(2) }))
+    const value = calculateAnomalySnapshot(input({ productHistory: history(1) }))
     expect(value.anomalySignals.minimumReviewSafeguardApplied).toBe(true)
     expect(value.productRatingShift).toBe(0)
   })

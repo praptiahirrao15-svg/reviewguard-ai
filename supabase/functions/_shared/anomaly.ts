@@ -71,7 +71,8 @@ export function calculateAnomalySnapshot(input: AnomalyInput): AnomalySnapshot {
   const likelyFakeConcentration = input.productHistory.length >= 5 ? ratio(input.productHistory, item => (item.finalLabel || item.modelPrediction) === 'likely_fake') : 0
   const burstScore = Math.min(100, Math.max(Math.max(0, productHour.length - 3) * 20, Math.max(0, productDay.length - 10) * 7))
   const reviewerScore = Math.min(100, Math.max(0, reviewerHour.length - 1) * 25 + Math.max(0, reviewerDay.length - 4) * 8)
-  const productSafeguard = input.productHistory.length >= 4
+  // Three total reviews are the minimum; products with only one or two remain protected.
+  const productSafeguard = input.productHistory.length >= 2
   const productPatternScore = productSafeguard ? Math.min(100, burstScore * .35 + Math.abs(ratingShift) * 18 + newAccountConcentration * .15 + suspiciousConcentration * .2) : 0
   const anomalyScore = round(Math.min(100,
     reviewerScore * .22 + Math.max(0, extremeRatio - 65) * .12 + Math.max(0, unverifiedRatio - 60) * .12 +
