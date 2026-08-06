@@ -435,3 +435,15 @@ Tests cover review validation, explanation-only Groq output, failed-provider per
 ## 25. Future Phase 2 and Phase 3 work
 
 Phase 1 intentionally stops here. Possible later work includes supervised training from `admin_decisions`, queued retraining/version promotion, embedding-based duplicate search, report/helpfulness workflows, Supabase Storage image uploads, alert retry/dead-letter queues, pagination, password-reset UI, broader accessibility/end-to-end browser testing, internationalization, and production observability.
+
+## Phase 2 Milestone 1: scalable deterministic similarity and anomalies
+
+Milestone 1 adds database-backed comparison evidence without introducing a trained model. PostgreSQL maintains a comparison-only normalized review and SHA-256 hash, uses a `pg_trgm` GIN index for bounded candidate retrieval, and persists only the top configured exact, near-duplicate, templated, or cross-product matches. Original review text is never changed.
+
+`review_anomaly_snapshots` stores measurable reviewer activity, extreme-rating and verification ratios, cross-product duplication, product bursts, recent rating concentration, rating shift, wording similarity, and safeguarded product-level concentrations. Products with fewer than the minimum useful history do not receive rating-shift or concentration penalties.
+
+Classifier `reviewguard-rules-v1.1.0` retains the 18-rule, 100-point weighting model. Compared with v1.0.0, promotional language is 6, generic language 4, cross-product duplicates 6, duplicate similarity 8, product burst 8, rating manipulation 6, and abnormal verified ratio 6. The remaining weights are unchanged. A similarity-only result is capped at Suspicious and cannot independently produce Likely Fake.
+
+The analysis order is deterministic: normalize/hash, retrieve indexed candidates, persist matches, calculate/store anomalies, extract features, classify, and save the fixed prediction. Groq receives the fixed result afterward and remains explanation-only. Similarity, explanation, alert, credibility, and trust-score failures are isolated so a completed deterministic prediction is not erased.
+
+Similarity thresholds and retrieval limits are stored in `classification_settings`: exact 100, near duplicate 85–99, templated 70–84, candidate limit 60, stored-match limit 10, and a 30-day cross-product candidate window. Browser clients have scoped read access but no write policy for calculated similarity or anomaly tables.

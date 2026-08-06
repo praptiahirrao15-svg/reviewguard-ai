@@ -1,5 +1,5 @@
 import { supabase } from '../lib/supabase'
-import type { Notification, Product, Review, TrustHistory } from '../types'
+import type { Notification, Product, Review, ReviewAnomalySnapshot, TrustHistory } from '../types'
 
 export interface SellerProductInput {
   name: string
@@ -33,6 +33,16 @@ export async function getSellerTrustHistory(sellerId: string) {
     .limit(200)
   if (error) throw error
   return (data || []) as TrustHistory[]
+}
+
+export async function getSellerAnomalies(sellerId: string) {
+  const { data, error } = await supabase.from('review_anomaly_snapshots')
+    .select('*,reviews!inner(id,product_id,products!inner(id,name,seller_id))')
+    .eq('reviews.products.seller_id', sellerId)
+    .order('updated_at', { ascending: false })
+    .limit(200)
+  if (error) throw error
+  return (data || []) as unknown as ReviewAnomalySnapshot[]
 }
 
 export async function getSellerNotifications(sellerId: string) {
