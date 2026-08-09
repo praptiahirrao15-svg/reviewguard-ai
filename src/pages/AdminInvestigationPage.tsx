@@ -11,7 +11,7 @@ import { supabase } from '../lib/supabase'
 import { date } from '../lib/utils'
 import { analyzeReview } from '../services/reviews'
 import { ADMIN_INVESTIGATION_REVIEW_SELECT } from '../services/admin'
-import type { Label, ModerationLog, Review, TrustHistory } from '../types'
+import type { ModerationLog, Review, TrustHistory } from '../types'
 import { adminDecisionSchema, type AdminDecisionForm } from '../validation/admin'
 
 interface FeatureRow {
@@ -19,7 +19,19 @@ interface FeatureRow {
   extracted_features: { featureContributions?: Array<{ key: string; score: number; weight: number; contribution: number }>; maximumSimilarity?: number; productReviewsLastHour?: number; productReviewsLastDay?: number }
 }
 interface DecisionRow { id: string; original_prediction: string; original_probability: number; final_decision: string; override_reason: string | null; notes: string | null; model_version: string | null; used_for_training: boolean; retraining_status: string; created_at: string }
-interface SimilarReview { id: string; title: string; review_text: string; model_prediction: Label | null; model_probability: number | null; created_at: string }
+export interface SimilarityEvidenceRow {
+  id: string; source_review_id: string; matched_review_id: string; similarity_score: number; match_type: string
+  matching_evidence: { matchingPhraseCount?: number; tokenOverlap?: number; trigramSimilarity?: number; sameProduct?: boolean; sameReviewer?: boolean; sharedPhrases?: string[] }
+  source_review?: { id: string; title: string; product_id: string; user_id: string; created_at: string }
+  matched_review?: { id: string; title: string; product_id: string; user_id: string; created_at: string }
+}
+interface AnomalyRow {
+  reviewer_reviews_last_hour: number; reviewer_reviews_last_day: number; reviewer_extreme_rating_ratio: number
+  reviewer_unverified_ratio: number; reviewer_cross_product_duplicate_count: number; product_reviews_last_hour: number
+  product_reviews_last_day: number; product_recent_five_star_ratio: number; product_recent_one_star_ratio: number
+  product_verified_ratio: number; product_rating_shift: number; maximum_similarity_score: number; anomaly_score: number
+  anomaly_signals: { newAccountReviewerConcentration?: number; suspiciousReviewConcentration?: number; likelyFakeReviewConcentration?: number }
+}
 interface GroqAdminExplanation { administratorInvestigationSummary?: string; explanationSummary?: string; limitations?: string }
 
 export default function AdminInvestigationPage() {
@@ -29,7 +41,8 @@ export default function AdminInvestigationPage() {
   const [decisions, setDecisions] = useState<DecisionRow[]>([])
   const [logs, setLogs] = useState<ModerationLog[]>([])
   const [history, setHistory] = useState<TrustHistory[]>([])
-  const [similar, setSimilar] = useState<SimilarReview[]>([])
+  const [similar, setSimilar] = useState<SimilarityEvidenceRow[]>([])
+  const [anomaly, setAnomaly] = useState<AnomalyRow | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [accountAction, setAccountAction] = useState<'warned' | 'suspended' | null>(null)
@@ -46,22 +59,24 @@ export default function AdminInvestigationPage() {
     const reviewResult = await supabase.from('reviews').select(ADMIN_INVESTIGATION_REVIEW_SELECT).eq('id', reviewId).single()
     if (reviewResult.error || !reviewResult.data) { setError('The review could not be loaded.'); setLoading(false); return }
     const item = reviewResult.data as Review
-    const [featureResult, decisionResult, logResult, historyResult, similarResult] = await Promise.all([
+    const [featureResult, decisionResult, logResult, historyResult, similarResult, anomalyResult] = await Promise.all([
       supabase.from('review_feature_analysis').select('*').eq('review_id', reviewId).maybeSingle(),
       supabase.from('admin_decisions').select('*').eq('review_id', reviewId).order('created_at', { ascending: false }),
       supabase.from('moderation_logs').select('*').eq('review_id', reviewId).order('created_at', { ascending: false }),
       supabase.from('trust_score_history').select('*').eq('product_id', item.product_id).order('calculated_at', { ascending: false }).limit(20),
-      supabase.from('reviews').select('id,title,review_text,model_prediction,model_probability,created_at').eq('product_id', item.product_id).neq('id', reviewId).order('created_at', { ascending: false }).limit(8),
+      supabase.from('review_similarity_matches').select('id,source_review_id,matched_review_id,similarity_score,match_type,matching_evidence,source_review:reviews!review_similarity_matches_source_review_id_fkey(id,title,product_id,user_id,created_at),matched_review:reviews!review_similarity_matches_matched_review_id_fkey(id,title,product_id,user_id,created_at)').or(`source_review_id.eq.${reviewId},matched_review_id.eq.${reviewId}`).order('similarity_score', { ascending: false }).limit(10),
+      supabase.from('review_anomaly_snapshots').select('*').eq('review_id', reviewId).maybeSingle(),
     ])
     setReview(item)
     setFeatures(featureResult.data as FeatureRow | null)
     setDecisions((decisionResult.data || []) as DecisionRow[])
     setLogs((logResult.data || []) as ModerationLog[])
     setHistory((historyResult.data || []) as TrustHistory[])
-    setSimilar((similarResult.data || []) as SimilarReview[])
+    setSimilar((similarResult.data || []) as unknown as SimilarityEvidenceRow[])
+    setAnomaly(anomalyResult.data as AnomalyRow | null)
     const prediction = item.model_prediction || item.ai_label || 'genuine'
     reset({ finalDecision: item.final_label || 'under_review', modelPrediction: prediction, overrideReason: item.final_label && item.final_label !== prediction ? '' : '', notes: '', usedForTraining: true, hideReview: item.moderation_status === 'rejected' })
-    setError(featureResult.error || decisionResult.error || logResult.error || historyResult.error || similarResult.error ? 'Some investigation evidence could not be loaded.' : '')
+    setError(featureResult.error || decisionResult.error || logResult.error || historyResult.error || similarResult.error || anomalyResult.error ? 'Some investigation evidence could not be loaded.' : '')
     setLoading(false)
   }
   useEffect(() => { void load() }, [reviewId])
@@ -121,13 +136,21 @@ export default function AdminInvestigationPage() {
     <article className="panel"><h2>Feature contributions</h2><div className="contribution-grid">{contributions.map(item => <div key={item.key}><span>{item.key.replace(/([A-Z])/g, ' $1')}</span><b>{item.contribution} points</b><small>Score {item.score} · Weight {item.weight}</small></div>)}</div>{!contributions.length && <p>No deterministic feature row is available.</p>}</article>
     <div className="admin-grid">
       <article className="panel"><h2>Detected rules and evidence</h2>{features?.detected_rules.map(rule => <div className="signal" key={rule.name}><AlertTriangle/><div><Badge value={rule.severity}/><h3>{rule.name}</h3><p>Measured {rule.measuredValue}; threshold {rule.threshold}; contribution {rule.riskContribution}</p><blockquote>{rule.evidence}</blockquote></div></div>)}{!features?.detected_rules.length && <div className="clean"><CheckCircle2/><p>No deterministic rule crossed its threshold.</p></div>}</article>
-      <article className="panel"><h2>Groq explanation</h2><p>{explanation.administratorInvestigationSummary || explanation.explanationSummary || review.explanation_summary || 'Explanation unavailable.'}</p>{explanation.limitations && <div className="notice">{explanation.limitations}</div>}<h3>Product anomaly evidence</h3><p>{features?.extracted_features.productReviewsLastHour ?? 0} reviews in the last hour; {features?.extracted_features.productReviewsLastDay ?? 0} in the last day; maximum wording similarity {features?.extracted_features.maximumSimilarity ?? 0}%.</p><button className="button secondary" onClick={() => void rerun()}><RefreshCw/>Rerun analysis</button></article>
+      <article className="panel"><h2>Groq explanation</h2><p>{explanation.administratorInvestigationSummary || explanation.explanationSummary || review.explanation_summary || 'Explanation unavailable.'}</p>{explanation.limitations && <div className="notice">{explanation.limitations}</div>}<h3>Product anomaly evidence</h3><p>{anomaly?.product_reviews_last_hour ?? features?.extracted_features.productReviewsLastHour ?? 0} reviews in the last hour; {anomaly?.product_reviews_last_day ?? features?.extracted_features.productReviewsLastDay ?? 0} in the last day; maximum wording similarity {anomaly?.maximum_similarity_score ?? features?.extracted_features.maximumSimilarity ?? 0}%.</p><button className="button secondary" onClick={() => void rerun()}><RefreshCw/>Rerun analysis</button></article>
     </div>
-    <article className="panel"><h2>Similar reviews</h2>{similar.map(item => <div className="similar-review" key={item.id}><span><b>{item.title}</b><small>{item.review_text.slice(0, 180)}{item.review_text.length > 180 ? '…' : ''}</small></span><div><Badge value={item.model_prediction}/><small>{item.model_probability ?? '—'}% · {date(item.created_at)}</small></div></div>)}{!similar.length && <p>No comparison reviews are available.</p>}</article>
+    <SimilarityEvidence review={review} matches={similar}/>
+    <article className="panel"><h2>Reviewer and product anomaly snapshot</h2>{anomaly ? <div className="component-grid"><span>Reviewer activity <b>{anomaly.reviewer_reviews_last_hour}/hour · {anomaly.reviewer_reviews_last_day}/day</b></span><span>Extreme ratings <b>{anomaly.reviewer_extreme_rating_ratio}%</b></span><span>Unverified reviewer history <b>{anomaly.reviewer_unverified_ratio}%</b></span><span>Cross-product duplicates <b>{anomaly.reviewer_cross_product_duplicate_count}</b></span><span>Recent rating shift <b>{anomaly.product_rating_shift >= 0 ? '+' : ''}{anomaly.product_rating_shift}</b></span><span>Product verified ratio <b>{anomaly.product_verified_ratio}%</b></span><span>New-account concentration <b>{anomaly.anomaly_signals.newAccountReviewerConcentration ?? 0}%</b></span><span>Anomaly score <b>{anomaly.anomaly_score}/100</b></span></div> : <p>No anomaly snapshot is available.</p>}</article>
     <form className="panel decision-form" onSubmit={handleSubmit(submitDecision)}><p className="eyebrow">Closed-loop feedback</p><h2>Record final administrator decision</h2><div className="editor-grid"><label>Final decision<select {...register('finalDecision')}><option value="genuine">Approve as Genuine</option><option value="suspicious">Mark Suspicious</option><option value="likely_fake">Mark Likely Fake</option><option value="under_review">Keep Under Review</option></select></label><label>Original prediction<input readOnly value={watch('modelPrediction').replaceAll('_', ' ')}/><input type="hidden" {...register('modelPrediction')}/></label><label className="wide">Override reason<textarea rows={3} {...register('overrideReason')} placeholder="Required only when the final decision differs from the system prediction."/>{errors.overrideReason && <span className="field-error">{errors.overrideReason.message}</span>}</label><label className="wide">Investigation notes<textarea rows={4} {...register('notes')}/></label></div><div className="checkbox-row"><label><input type="checkbox" {...register('usedForTraining')}/>Use this decision for future training data</label><label><input type="checkbox" {...register('hideReview')}/>Hide this review by marking it rejected</label></div><button className="button" disabled={isSubmitting}>{isSubmitting ? 'Saving decision…' : 'Save final decision'}</button></form>
     <div className="admin-grid"><article className="panel"><h2>Decision history</h2>{decisions.map(item => <div className="decision-entry" key={item.id}><Badge value={item.final_decision}/><span><b>{item.original_prediction} at {item.original_probability}%</b><small>{item.override_reason || 'Prediction confirmed'} · {date(item.created_at)}</small></span><Badge value={item.retraining_status}/></div>)}{!decisions.length && <p>No final decision has been recorded.</p>}</article><article className="panel"><h2>Moderation history</h2>{logs.map(item => <div className="decision-entry" key={item.id}><Badge value={item.new_status}/><span><b>{item.previous_status} → {item.new_status}</b><small>{item.notes || 'No notes'} · {date(item.created_at)}</small></span></div>)}{!logs.length && <p>No moderation change has been recorded.</p>}</article></div>
     {accountAction && <div className="dialog-backdrop" role="presentation"><div className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="account-action-title"><Ban/><h2 id="account-action-title">Mark account {accountAction}?</h2><p>This action is audited and recalculates reviewer credibility and affected product trust scores.</p><label>Required reason<textarea rows={4} value={actionReason} onChange={event => setActionReason(event.target.value)}/></label><div className="actions"><button className="button secondary" onClick={() => { setAccountAction(null); setActionReason('') }}>Cancel</button><button className="button danger" disabled={actionBusy || actionReason.trim().length < 5} onClick={() => void applyAccountAction()}>{actionBusy ? 'Applying…' : 'Apply account action'}</button></div></div></div>}
   </section>
+}
+
+export function SimilarityEvidence({ review, matches }: { review: Pick<Review, 'id' | 'product_id' | 'user_id'>; matches: SimilarityEvidenceRow[] }) {
+  return <article className="panel"><h2>Top similar reviews</h2>{matches.map(match => {
+    const item = match.source_review_id === review.id ? match.matched_review : match.source_review
+    return <div className="similar-review" key={match.id}><span><b>{item?.title || 'Related review'}</b><small>{match.matching_evidence.matchingPhraseCount ?? 0} matching phrases · token overlap {match.matching_evidence.tokenOverlap ?? 0}% · {match.matching_evidence.sharedPhrases?.join(', ') || 'No phrase excerpt stored'}</small></span><div><Badge value={match.match_type}/><small>{match.similarity_score}% · {item?.product_id === review.product_id ? 'Same product' : 'Cross-product'} · {item?.user_id === review.user_id ? 'Same reviewer' : 'Different reviewer'}</small></div></div>
+  })}{!matches.length && <p>No suspicious similarity matches were found.</p>}</article>
 }
 
 function TrustComponents({ history }: { history: TrustHistory }) {

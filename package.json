@@ -12,6 +12,7 @@
     "typecheck": "tsc -b --pretty false",
     "test-users:create": "node --env-file=.env scripts/create-test-users.ts",
     "acceptance-data:prepare": "node --env-file=.env scripts/prepare-acceptance-data.ts",
+    "acceptance-data:phase2-m1": "node --env-file=.env scripts/prepare-phase2-m1-acceptance-data.ts",
     "demo:phase1": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/phase1-demo.ps1"
   },
   "dependencies": {

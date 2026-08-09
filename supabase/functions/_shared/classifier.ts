@@ -24,13 +24,13 @@ export interface ClassificationResult {
   productAnomalyScore: number
 }
 
-export const CLASSIFIER_MODEL_VERSION = 'reviewguard-rules-v1.0.0'
+export const CLASSIFIER_MODEL_VERSION = 'reviewguard-rules-v1.1.0'
 export const DEFAULT_RULE_WEIGHTS: Record<string, number> = {
-  promotionalLanguage: 7, genericLanguage: 5, repetition: 6, ratingSentimentMismatch: 7,
+  promotionalLanguage: 6, genericLanguage: 4, repetition: 6, ratingSentimentMismatch: 7,
   spamLinks: 5, capitalizationPunctuation: 3, productIrrelevance: 4, poorTextQuality: 3,
   newAccount: 5, rapidFrequency: 8, extremeRatingHistory: 5, unverifiedPurchase: 6,
-  crossProductDuplicates: 7, lowReviewerCredibility: 4, duplicateSimilarity: 10,
-  productBurst: 6, ratingManipulation: 5, abnormalVerifiedRatio: 4,
+  crossProductDuplicates: 6, lowReviewerCredibility: 4, duplicateSimilarity: 8,
+  productBurst: 8, ratingManipulation: 6, abnormalVerifiedRatio: 6,
 }
 export const DEFAULT_CLASSIFIER_SETTINGS: ClassifierSettings = {
   genuineMaxProbability: 30, suspiciousMaxProbability: 60, likelyFakeMinProbability: 61,
@@ -78,7 +78,14 @@ export function calculateReviewRisk(features: FeatureAnalysis, supplied: Classif
   })
   const weightTotal = featureContributions.reduce((sum, item) => sum + item.weight, 0)
   const weightedTotal = featureContributions.reduce((sum, item) => sum + item.contribution, 0)
-  const modelProbability = Math.round(clamp(weightTotal ? weightedTotal * 100 / weightTotal : 0))
+  let modelProbability = Math.round(clamp(weightTotal ? weightedTotal * 100 / weightTotal : 0))
+  const similarityKeys = new Set(['duplicateSimilarity', 'crossProductDuplicates'])
+  const nonSimilarity = featureContributions.filter(item => !similarityKeys.has(item.key))
+  const nonSimilarityWeight = nonSimilarity.reduce((sum, item) => sum + item.weight, 0)
+  const nonSimilarityProbability = clamp(nonSimilarityWeight ? nonSimilarity.reduce((sum, item) => sum + item.contribution, 0) * 100 / nonSimilarityWeight : 0)
+  if (modelProbability >= supplied.likelyFakeMinProbability && nonSimilarityProbability <= supplied.genuineMaxProbability) {
+    modelProbability = supplied.suspiciousMaxProbability
+  }
   const modelPrediction: Prediction = modelProbability <= supplied.genuineMaxProbability ? 'genuine'
     : modelProbability <= supplied.suspiciousMaxProbability ? 'suspicious' : 'likely_fake'
   const nearestBoundaryDistance = Math.min(

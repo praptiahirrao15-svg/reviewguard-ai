@@ -73,6 +73,17 @@ describe('deterministic feature extraction and classification', () => {
     expect(calculateReviewRisk(features).modelPrediction).toBe('genuine')
   })
 
+  it('does not classify a review as likely fake from similarity alone', () => {
+    const features = zeroFeatures()
+    features.exactDuplicateScore = 100
+    features.nearDuplicateScore = 100
+    features.crossProductDuplicateScore = 100
+    const weights = Object.fromEntries(Object.keys(DEFAULT_RULE_WEIGHTS).map(key => [key, 0]))
+    weights.duplicateSimilarity = 90
+    weights.crossProductDuplicates = 10
+    expect(calculateReviewRisk(features, { ...DEFAULT_CLASSIFIER_SETTINGS, ruleWeights: weights }).modelPrediction).toBe('suspicious')
+  })
+
   it('honours exact integer threshold boundaries', () => {
     const weights = Object.fromEntries(Object.keys(DEFAULT_RULE_WEIGHTS).map(key => [key, 0]))
     weights.promotionalLanguage = 100
