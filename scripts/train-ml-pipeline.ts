@@ -64,8 +64,8 @@ export interface TrainingDatasetValidationOptions {
   minimumRows?: number
   minimumClassSize?: number
 }
-
 const LABELS = ['genuine', 'suspicious', 'likely_fake']
+
 const FORBIDDEN_FIELDS = new Set([
   'admin_final_decision',
   'groq_explanation',
@@ -163,7 +163,9 @@ function validateRows(rows: TrainingRow[]) {
   for (const field of FORBIDDEN_FIELDS) {
     if (headers.includes(field)) throw new Error(`Training data contains forbidden leakage field: ${field}`)
   }
-  return headers.filter((header) => !['reviewId', 'label', 'reviewTitle', 'reviewText'].includes(header))
+  return headers.filter((header) =>
+    !['reviewId', 'label', 'reviewTitle', 'reviewText', 'rating', 'isVerifiedPurchase'].includes(header)
+  )
 }
 
 export function validateTrainingDataset(rows: TrainingRow[], options: TrainingDatasetValidationOptions = {}): TrainingDatasetValidationReport {
@@ -202,7 +204,9 @@ export function validateTrainingDataset(rows: TrainingRow[], options: TrainingDa
     summary: {
       rowCount: rows.length,
       labelDistribution,
-      featureCount: headers.filter((header) => !['reviewId', 'label', 'reviewTitle', 'reviewText'].includes(header)).length,
+      featureCount: headers.filter((header) =>
+        !['reviewId', 'label', 'reviewTitle', 'reviewText', 'rating', 'isVerifiedPurchase'].includes(header)
+      ).length,
       duplicateReviewIds,
     },
   }
@@ -421,12 +425,47 @@ function parseCliArgs(args: string[]) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const cliArgs = parseCliArgs(process.argv.slice(2))
-  const inputPath = typeof cliArgs.input === 'string' ? cliArgs.input : process.env.ML_TRAINING_INPUT_PATH ?? path.resolve('scripts/tests/ml-training-pipeline-fixture.csv')
-  const outputPath = typeof cliArgs.output === 'string' ? cliArgs.output : process.env.ML_TRAINING_OUTPUT_PATH ?? path.resolve('artifacts/ml-model.json')
-  const modelVersion = typeof cliArgs['model-version'] === 'string' ? cliArgs['model-version'] : process.env.ML_TRAINING_MODEL_VERSION ?? 'reviewguard-ml-logreg-v0.1.0'
-  const randomSeed = Number.parseInt(typeof cliArgs['random-seed'] === 'string' ? cliArgs['random-seed'] : process.env.ML_TRAINING_RANDOM_SEED ?? '7', 10)
-  const classificationThreshold = Number.parseFloat(typeof cliArgs.threshold === 'string' ? cliArgs.threshold : process.env.ML_TRAINING_THRESHOLD ?? '0.5')
-  const requireRealDataset = cliArgs['require-real-dataset'] === true || process.env.ML_TRAINING_REQUIRE_REAL_DATASET === 'true'
-  const artifact = trainMlPipeline({ inputPath, outputPath, modelVersion, randomSeed, classificationThreshold, requireRealDataset, dataClassification: requireRealDataset ? 'PRODUCTION/REAL LABELLED DATA' : 'TEST/SMOKE DATA ONLY', trainingDataType: requireRealDataset ? 'real_labelled_dataset' : 'test_fixture' })
+  const inputPath =
+    typeof cliArgs.input === 'string'
+      ? cliArgs.input
+      : process.env.ML_TRAINING_INPUT_PATH ?? path.resolve('scripts/tests/ml-training-pipeline-fixture.csv')
+  const outputPath =
+    typeof cliArgs.output === 'string'
+      ? cliArgs.output
+      : process.env.ML_TRAINING_OUTPUT_PATH ?? path.resolve('artifacts/ml-model.json')
+  const modelVersion =
+    typeof cliArgs['model-version'] === 'string'
+      ? cliArgs['model-version']
+      : process.env.ML_TRAINING_MODEL_VERSION ?? 'reviewguard-ml-logreg-v0.1.0'
+  const randomSeed = Number.parseInt(
+    typeof cliArgs['random-seed'] === 'string'
+      ? cliArgs['random-seed']
+      : process.env.ML_TRAINING_RANDOM_SEED ?? '7',
+    10,
+  )
+  const classificationThreshold = Number.parseFloat(
+    typeof cliArgs.threshold === 'string'
+      ? cliArgs.threshold
+      : process.env.ML_TRAINING_THRESHOLD ?? '0.5',
+  )
+  const requireRealDataset =
+    cliArgs['require-real-dataset'] === true ||
+    process.env.ML_TRAINING_REQUIRE_REAL_DATASET === 'true'
+
+  const artifact = trainMlPipeline({
+    inputPath,
+    outputPath,
+    modelVersion,
+    randomSeed,
+    classificationThreshold,
+    requireRealDataset,
+    dataClassification: requireRealDataset
+      ? 'PRODUCTION/REAL LABELLED DATA'
+      : 'TEST/SMOKE DATA ONLY',
+    trainingDataType: requireRealDataset
+      ? 'real_labelled_dataset'
+      : 'test_fixture',
+  })
+
   console.log(JSON.stringify({ artifactPath: outputPath, artifact }, null, 2))
 }
