@@ -1,3 +1,4 @@
+import bundledMlArtifact from '../_shared/models/reviewguard-ott-tfidf-logreg-v1.json' with { type: 'json' }
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts'
 import { reviewAlertType } from '../_shared/alert-utils.ts'
@@ -92,16 +93,20 @@ function buildIndependentMlFeatureMap(review: ReviewRow, features: ReturnType<ty
 async function readIndependentMlArtifact() {
   const inlineArtifact = Deno.env.get('REVIEWGUARD_ML_ARTIFACT')
   if (inlineArtifact) return parseMlArtifactJson(inlineArtifact)
-  const artifactPath = Deno.env.get('REVIEWGUARD_ML_ARTIFACT_PATH')
-  if (!artifactPath) return null
-  try {
-    const contents = await Deno.readTextFile(artifactPath)
-    return parseMlArtifactJson(contents)
-  } catch {
-    return null
-  }
-}
 
+  const artifactPath = Deno.env.get('REVIEWGUARD_ML_ARTIFACT_PATH')
+  if (artifactPath) {
+    try {
+      const contents = await Deno.readTextFile(artifactPath)
+      const parsedArtifact = parseMlArtifactJson(contents)
+      if (parsedArtifact) return parsedArtifact
+    } catch {
+      // Fall back to the bundled, versioned model below.
+    }
+  }
+
+  return parseMlArtifactJson(JSON.stringify(bundledMlArtifact))
+}
 async function requestGroqExplanation(review: ReviewRow, classification: ReturnType<typeof calculateReviewRisk>, extractedFeatures: Record<string, unknown>) {
   const apiKey = Deno.env.get('GROQ_API_KEY')
   if (!apiKey) throw new Error('Explanation provider is not configured')
