@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 export interface TrainingRow {
   reviewId: string
@@ -18,6 +19,9 @@ export interface TrainingConfig {
   testSize?: number
   randomSeed?: number
   classificationThreshold?: number
+  requireRealDataset?: boolean
+  dataClassification?: string
+  trainingDataType?: string
 }
 
 export interface Artifact {
@@ -42,6 +46,23 @@ export interface ModelResult {
   confidence: number
   contributions: Record<string, number>
   modelVersion: string
+}
+
+export interface TrainingDatasetValidationReport {
+  isValid: boolean
+  errors: string[]
+  summary: {
+    rowCount: number
+    labelDistribution: Record<string, number>
+    featureCount: number
+    duplicateReviewIds: number
+  }
+}
+
+export interface TrainingDatasetValidationOptions {
+  strict?: boolean
+  minimumRows?: number
+  minimumClassSize?: number
 }
 
 const LABELS = ['genuine', 'suspicious', 'likely_fake']
@@ -143,6 +164,48 @@ function validateRows(rows: TrainingRow[]) {
     if (headers.includes(field)) throw new Error(`Training data contains forbidden leakage field: ${field}`)
   }
   return headers.filter((header) => !['reviewId', 'label', 'reviewTitle', 'reviewText'].includes(header))
+}
+
+export function validateTrainingDataset(rows: TrainingRow[], options: TrainingDatasetValidationOptions = {}): TrainingDatasetValidationReport {
+  const strict = options.strict ?? true
+  const minimumRows = options.minimumRows ?? (strict ? 24 : 3)
+  const minimumClassSize = options.minimumClassSize ?? (strict ? 6 : 1)
+  const errors: string[] = []
+  const normalizedLabels = rows.map((row) => row.label?.toString().trim().toLowerCase())
+  const labelDistribution = normalizedLabels.reduce<Record<string, number>>((accumulator, label) => {
+    if (typeof label === 'string') accumulator[label] = (accumulator[label] ?? 0) + 1
+    return accumulator
+  }, {})
+  const reviewIds = rows.map((row) => row.reviewId?.toString().trim())
+  const duplicateReviewIds = reviewIds.filter((reviewId, index) => reviewId && reviewIds.indexOf(reviewId) !== index).length
+  const headers = Object.keys(rows[0] ?? {})
+  const missing = ['reviewId', 'label', 'rating', 'isVerifiedPurchase'].filter((field) => !headers.includes(field))
+  if (missing.length) errors.push(`Training rows are missing required columns: ${missing.join(', ')}`)
+  for (const field of FORBIDDEN_FIELDS) {
+    if (headers.includes(field)) errors.push(`Training data contains forbidden leakage field: ${field}`)
+  }
+  const invalidLabels = normalizedLabels.filter((label) => label !== undefined && !LABELS.includes(label))
+  if (invalidLabels.length) errors.push(`Training data contains unsupported labels: ${invalidLabels.join(', ')}`)
+  if (strict) {
+    if (rows.length < minimumRows) errors.push(`Dataset size is too small for a real labelled training set: expected at least ${minimumRows} rows, received ${rows.length}`)
+    const presentLabels = Object.keys(labelDistribution).filter((label) => (labelDistribution[label] ?? 0) > 0)
+    if (presentLabels.length < 2) errors.push('Real labelled training data must contain at least two distinct classes')
+    const classCounts = presentLabels.map((label) => labelDistribution[label] ?? 0)
+    if (classCounts.some((count) => count < minimumClassSize)) errors.push(`Class balance is too weak for a real labelled training set: each class needs at least ${minimumClassSize} samples`)
+    const smallestCount = Math.min(...classCounts, 0)
+    if (smallestCount > 0 && smallestCount < 4) errors.push('Class balance is too skewed for a real labelled training set')
+  }
+  if (duplicateReviewIds > 0) errors.push(`Duplicate review identifiers detected: ${duplicateReviewIds}`)
+  return {
+    isValid: errors.length === 0,
+    errors,
+    summary: {
+      rowCount: rows.length,
+      labelDistribution,
+      featureCount: headers.filter((header) => !['reviewId', 'label', 'reviewTitle', 'reviewText'].includes(header)).length,
+      duplicateReviewIds,
+    },
+  }
 }
 
 function createSeededRandom(seed: number) {
@@ -271,8 +334,8 @@ function buildArtifact(config: TrainingConfig, featureNames: string[], coefficie
     standardDeviations: Object.fromEntries(Object.entries(deviations).map(([key, value]) => [featureNames[Number(key)] ?? key, round(value)])),
     classificationThreshold: config.classificationThreshold ?? 0.5,
     labelMapping: Object.fromEntries(LABELS.map((label, index) => [label, index])),
-    dataClassification: 'TEST/SMOKE DATA ONLY',
-    trainingDataType: 'test_fixture',
+    dataClassification: config.dataClassification ?? 'TEST/SMOKE DATA ONLY',
+    trainingDataType: config.trainingDataType ?? 'test_fixture',
     trainingMetadata: {
       source: config.inputPath,
       randomSeed: config.randomSeed ?? 7,
@@ -289,6 +352,10 @@ function buildArtifact(config: TrainingConfig, featureNames: string[], coefficie
 export function trainMlPipeline(config: TrainingConfig) {
   const rows = parseCsv(readFileSync(config.inputPath, 'utf8'))
   const featureNames = validateRows(rows)
+  const validationReport = validateTrainingDataset(rows, { strict: config.requireRealDataset ?? false })
+  if (config.requireRealDataset && !validationReport.isValid) {
+    throw new Error(`Real labelled dataset validation failed: ${validationReport.errors.join('; ')}`)
+  }
   const { trainRows, testRows } = splitRows(rows, config.testSize ?? 0.25, config.randomSeed ?? 7)
   const trainFeatures = trainRows.map((row) => buildFeatureVector(row, featureNames))
   const testFeatures = testRows.map((row) => buildFeatureVector(row, featureNames))
@@ -335,16 +402,31 @@ export function createTrainingFixtureRows() {
   ]
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const outputPath = path.resolve('artifacts/ml-model.json')
-  const fixtureRows = createTrainingFixtureRows()
-  const csvRows = ['reviewId,label,reviewTitle,reviewText,rating,isVerifiedPurchase,review_length_score,repetition_score,promotional_language_score,capitalization_score,punctuation_score,spam_link_score,rating_sentiment_mismatch_score,generic_language_score,product_relevance_score,exact_duplicate_score,near_duplicate_score,review_frequency_score,account_age_risk_score,rating_extremity_score,unverified_purchase_risk_score,product_review_burst_score,reviewer_credibility_score,poor_text_quality_score,cross_product_duplicate_score,rating_manipulation_score,abnormal_verified_ratio_score,reviewer_reviews_last_hour,reviewer_reviews_last_day,product_reviews_last_hour,product_reviews_last_day,product_recent_five_star_ratio,product_recent_one_star_ratio,product_verified_ratio,product_rating_shift,maximum_similarity_score,anomaly_score']
-  fixtureRows.forEach((row) => {
-    const values = [row.reviewId, row.label, row.reviewTitle, row.reviewText, row.rating, row.isVerifiedPurchase ? 'true' : 'false', row.review_length_score, row.repetition_score, row.promotional_language_score, row.capitalization_score, row.punctuation_score, row.spam_link_score, row.rating_sentiment_mismatch_score, row.generic_language_score, row.product_relevance_score, row.exact_duplicate_score, row.near_duplicate_score, row.review_frequency_score, row.account_age_risk_score, row.rating_extremity_score, row.unverified_purchase_risk_score, row.product_review_burst_score, row.reviewer_credibility_score, row.poor_text_quality_score, row.cross_product_duplicate_score, row.rating_manipulation_score, row.abnormal_verified_ratio_score, row.reviewer_reviews_last_hour, row.reviewer_reviews_last_day, row.product_reviews_last_hour, row.product_reviews_last_day, row.product_recent_five_star_ratio, row.product_recent_one_star_ratio, row.product_verified_ratio, row.product_rating_shift, row.maximum_similarity_score, row.anomaly_score]
-    csvRows.push(values.join(','))
-  })
-  const fixturePath = path.resolve('scripts/tests/ml-training-pipeline-fixture.csv')
-  writeFileSync(fixturePath, csvRows.join('\n'), 'utf8')
-  const artifact = trainMlPipeline({ inputPath: fixturePath, outputPath, modelVersion: 'reviewguard-ml-logreg-v0.1.0', randomSeed: 7, classificationThreshold: 0.5 })
+function parseCliArgs(args: string[]) {
+  const parsed: Record<string, string | boolean> = {}
+  for (let index = 0; index < args.length; index += 1) {
+    const value = args[index]
+    if (!value.startsWith('--')) continue
+    const key = value.slice(2)
+    const next = args[index + 1]
+    if (next && !next.startsWith('--')) {
+      parsed[key] = next
+      index += 1
+    } else {
+      parsed[key] = true
+    }
+  }
+  return parsed
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const cliArgs = parseCliArgs(process.argv.slice(2))
+  const inputPath = typeof cliArgs.input === 'string' ? cliArgs.input : process.env.ML_TRAINING_INPUT_PATH ?? path.resolve('scripts/tests/ml-training-pipeline-fixture.csv')
+  const outputPath = typeof cliArgs.output === 'string' ? cliArgs.output : process.env.ML_TRAINING_OUTPUT_PATH ?? path.resolve('artifacts/ml-model.json')
+  const modelVersion = typeof cliArgs['model-version'] === 'string' ? cliArgs['model-version'] : process.env.ML_TRAINING_MODEL_VERSION ?? 'reviewguard-ml-logreg-v0.1.0'
+  const randomSeed = Number.parseInt(typeof cliArgs['random-seed'] === 'string' ? cliArgs['random-seed'] : process.env.ML_TRAINING_RANDOM_SEED ?? '7', 10)
+  const classificationThreshold = Number.parseFloat(typeof cliArgs.threshold === 'string' ? cliArgs.threshold : process.env.ML_TRAINING_THRESHOLD ?? '0.5')
+  const requireRealDataset = cliArgs['require-real-dataset'] === true || process.env.ML_TRAINING_REQUIRE_REAL_DATASET === 'true'
+  const artifact = trainMlPipeline({ inputPath, outputPath, modelVersion, randomSeed, classificationThreshold, requireRealDataset, dataClassification: requireRealDataset ? 'PRODUCTION/REAL LABELLED DATA' : 'TEST/SMOKE DATA ONLY', trainingDataType: requireRealDataset ? 'real_labelled_dataset' : 'test_fixture' })
   console.log(JSON.stringify({ artifactPath: outputPath, artifact }, null, 2))
 }
