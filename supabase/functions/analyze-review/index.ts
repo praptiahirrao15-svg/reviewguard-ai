@@ -278,7 +278,7 @@ Deno.serve(async request => {
       rating: review.rating,
       isVerifiedPurchase: review.is_verified_purchase,
     })
-    const mlInference = mlArtifact ? inferMlClassification(mlArtifact, mlFeatureValues) : null
+    const mlInference = mlArtifact ? inferMlClassification(mlArtifact, mlFeatureValues, review.review_text) : null
     const mlPersistencePayload = buildMlPersistencePayload(mlInference)
     const { error: featureError } = await admin.from('review_feature_analysis').upsert({
       review_id: reviewId, review_length_score: features.reviewLengthScore, repetition_score: features.repetitionScore,
@@ -370,3 +370,4 @@ Deno.serve(async request => {
     return json({ error: deterministicSaved ? 'Prediction saved, but post-analysis processing failed.' : message }, 500)
   }
 })
+
