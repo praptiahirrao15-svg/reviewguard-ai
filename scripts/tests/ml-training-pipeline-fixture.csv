@@ -1,0 +1,5 @@
+reviewId,label,reviewText,review_length_score,repetition_score,promotional_language_score,capitalization_score,punctuation_score,spam_link_score,generic_language_score,poor_text_quality_score
+review-001,genuine,"The headphones fit well, and the battery lasted through travel.",20,10,0,0,0,0,10,15
+review-002,likely_fake,"Buy now, today, and get the ""best ever"" deal guaranteed.",25,70,100,0,10,0,70,90
+review-003,suspicious,"The product seemed fine,
+but the review pattern looked unusual and repeated quickly.",30,50,20,0,0,0,25,50

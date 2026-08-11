@@ -54,6 +54,17 @@ export interface FeatureAnalysis {
   sentiment: 'positive' | 'neutral' | 'negative' | 'mixed'
 }
 
+export interface ReviewTextFeatures {
+  reviewLengthScore: number
+  repetitionScore: number
+  promotionalLanguageScore: number
+  capitalizationScore: number
+  punctuationScore: number
+  spamLinkScore: number
+  genericLanguageScore: number
+  poorTextQualityScore: number
+}
+
 const clamp = (value: number) => Math.min(100, Math.max(0, Number.isFinite(value) ? value : 0))
 const round = (value: number) => Math.round(clamp(value) * 100) / 100
 const normalise = (value: string) => value.toLowerCase().replace(/https?:\/\/\S+/g, ' ').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim()
@@ -90,11 +101,10 @@ function repeatedPhraseRatio(tokens: string[]) {
   return 1 - new Set(phrases).size / Math.max(phrases.length, 1)
 }
 
-export function extractReviewFeatures(context: FeatureContext): FeatureAnalysis {
-  const now = new Date(context.now || new Date().toISOString()).getTime()
-  const text = `${context.review.title}. ${context.review.text}`.trim()
+export function extractReviewTextFeatures(review: { text: string; title?: string }): ReviewTextFeatures {
+  const text = `${review.title || ''}. ${review.text}`.trim()
   const tokens = words(text)
-  const normalisedText = normalise(context.review.text)
+  const normalisedText = normalise(review.text)
   const uniqueRatio = new Set(tokens).size / Math.max(tokens.length, 1)
   const repeatedWordRatio = 1 - uniqueRatio
   const phraseRepeatRatio = repeatedPhraseRatio(tokens)
@@ -108,18 +118,43 @@ export function extractReviewFeatures(context: FeatureContext): FeatureAnalysis 
   const punctuationScore = round(Math.min(100, punctuationRuns.join('').length * 13))
   const links = text.match(/(?:https?:\/\/|www\.)\S+/gi) || []
   const spamLinkScore = round(Math.min(100, links.length * 70))
+  const genericHits = genericPhrases.filter(phrase => normalisedText.includes(phrase))
+  const genericLanguageScore = round(Math.min(100, genericHits.length * 32 + (tokens.length < 12 ? 15 : 0)))
+  const reviewLengthScore = round(tokens.length < 6 ? 90 : tokens.length < 10 ? 65 : tokens.length < 18 ? 30 : 0)
+  const poorTextQualityScore = round(Math.min(100, reviewLengthScore * .55 + genericLanguageScore * .25 + repetitionScore * .2))
+
+  return {
+    reviewLengthScore, repetitionScore, promotionalLanguageScore, capitalizationScore,
+    punctuationScore, spamLinkScore, genericLanguageScore, poorTextQualityScore,
+  }
+}
+
+export function extractReviewFeatures(context: FeatureContext): FeatureAnalysis {
+  const now = new Date(context.now || new Date().toISOString()).getTime()
+  const text = `${context.review.title}. ${context.review.text}`.trim()
+  const tokens = words(text)
+  const normalisedText = normalise(context.review.text)
+  const uniqueRatio = new Set(tokens).size / Math.max(tokens.length, 1)
+  const repeatedWordRatio = 1 - uniqueRatio
+  const phraseRepeatRatio = repeatedPhraseRatio(tokens)
+  const {
+    reviewLengthScore, repetitionScore, promotionalLanguageScore, capitalizationScore,
+    punctuationScore, spamLinkScore, genericLanguageScore, poorTextQualityScore,
+  } = extractReviewTextFeatures(context.review)
+  const promotionalHits = promotionalPhrases.filter(phrase => normalisedText.includes(phrase))
+  const letters = [...text].filter(character => /[a-z]/i.test(character))
+  const capitals = letters.filter(character => /[A-Z]/.test(character)).length
+  const punctuationRuns = text.match(/[!?]{2,}/g) || []
+  const links = text.match(/(?:https?:\/\/|www\.)\S+/gi) || []
   const sentiment = sentimentFor(tokens)
   const mismatch = (context.review.rating >= 4 && sentiment === 'negative') || (context.review.rating <= 2 && sentiment === 'positive')
   const ratingSentimentMismatchScore = mismatch ? 100 : sentiment === 'mixed' && (context.review.rating === 1 || context.review.rating === 5) ? 45 : 0
   const genericHits = genericPhrases.filter(phrase => normalisedText.includes(phrase))
-  const genericLanguageScore = round(Math.min(100, genericHits.length * 32 + (tokens.length < 12 ? 15 : 0)))
   const productTerms = words(`${context.product.name} ${context.product.brand || ''} ${context.product.description || ''}`)
     .filter(word => word.length > 3 && !stopWords.has(word))
   const relevantTerms = [...new Set(productTerms)].filter(term => normalisedText.includes(term))
   const specificityTerms = tokens.filter(token => /\d/.test(token) || token.length >= 9)
   const productRelevanceScore = round(Math.min(100, relevantTerms.length * 22 + Math.min(specificityTerms.length * 5, 25) + (tokens.length >= 18 ? 15 : 0)))
-  const reviewLengthScore = round(tokens.length < 6 ? 90 : tokens.length < 10 ? 65 : tokens.length < 18 ? 30 : 0)
-  const poorTextQualityScore = round(Math.min(100, reviewLengthScore * .55 + genericLanguageScore * .25 + repetitionScore * .2))
 
   const allComparisons = [...context.reviewerHistory, ...context.productHistory]
   const exactMatches = allComparisons.filter(item => normalise(item.reviewText) === normalisedText && normalisedText.length > 0)

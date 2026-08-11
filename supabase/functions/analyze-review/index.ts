@@ -1,13 +1,15 @@
-import 'jsr:@supabase/functions-js/edge-runtime.d.ts'
+import bundledMlArtifact from '../_shared/models/reviewguard-ott-text-features-logreg-v1.json' with { type: 'json' }
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
-import { calculateReviewRisk, DEFAULT_CLASSIFIER_SETTINGS, type ClassifierSettings } from '../_shared/classifier.ts'
+import 'jsr:@supabase/functions-js/edge-runtime.d.ts'
 import { reviewAlertType } from '../_shared/alert-utils.ts'
 import { explanationFailureUpdate } from '../_shared/analysis-state.ts'
+import { calculateAnomalySnapshot, type AnomalyHistoryItem } from '../_shared/anomaly.ts'
+import { calculateReviewRisk, DEFAULT_CLASSIFIER_SETTINGS, type ClassifierSettings } from '../_shared/classifier.ts'
 import { corsHeaders } from '../_shared/cors.ts'
 import { parseExplanation, type GroqExplanation } from '../_shared/explanation-schema.ts'
 import { extractReviewFeatures, type HistoricalReview } from '../_shared/feature-extractor.ts'
+import { buildMlPersistencePayload, buildReviewPersistenceUpdate, inferMlClassification, parseMlArtifactJson } from '../_shared/ml-inference.ts'
 import { deliverAlertWithoutBlocking } from '../_shared/non-blocking-alert.ts'
-import { calculateAnomalySnapshot, type AnomalyHistoryItem } from '../_shared/anomaly.ts'
 import { buildSimilarityMatches, hashNormalizedReview, normalizeReviewText, SIMILARITY_MODEL_VERSION, type SimilarityCandidate } from '../_shared/similarity.ts'
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
@@ -49,6 +51,62 @@ function anomalyHistory(rows: HistoryRow[] | null, now: string): AnomalyHistoryI
   }))
 }
 
+function buildIndependentMlFeatureMap(review: ReviewRow, features: ReturnType<typeof extractReviewFeatures>, anomaly: AnomalyHistoryItem[] | Record<string, unknown> | null, reviewMeta: { reviewId: string; rating: number; isVerifiedPurchase: boolean }) {
+  const anomalySnapshot = anomaly && typeof anomaly === 'object' ? anomaly : null
+  return {
+    rating: reviewMeta.rating,
+    isVerifiedPurchase: reviewMeta.isVerifiedPurchase,
+    review_length_score: features.reviewLengthScore,
+    repetition_score: features.repetitionScore,
+    promotional_language_score: features.promotionalLanguageScore,
+    capitalization_score: features.capitalizationScore,
+    punctuation_score: features.punctuationScore,
+    spam_link_score: features.spamLinkScore,
+    rating_sentiment_mismatch_score: features.ratingSentimentMismatchScore,
+    generic_language_score: features.genericLanguageScore,
+    product_relevance_score: features.productRelevanceScore,
+    exact_duplicate_score: features.exactDuplicateScore,
+    near_duplicate_score: features.nearDuplicateScore,
+    review_frequency_score: features.reviewFrequencyScore,
+    account_age_risk_score: features.accountAgeRiskScore,
+    rating_extremity_score: features.ratingExtremityScore,
+    unverified_purchase_risk_score: features.unverifiedPurchaseRiskScore,
+    product_review_burst_score: features.productReviewBurstScore,
+    reviewer_credibility_score: features.reviewerCredibilityScore,
+    poor_text_quality_score: features.poorTextQualityScore,
+    cross_product_duplicate_score: features.crossProductDuplicateScore,
+    rating_manipulation_score: features.ratingManipulationScore,
+    abnormal_verified_ratio_score: features.abnormalVerifiedRatioScore,
+    reviewer_reviews_last_hour: Number((anomalySnapshot as Record<string, unknown> | null)?.reviewerReviewsLastHour ?? 0),
+    reviewer_reviews_last_day: Number((anomalySnapshot as Record<string, unknown> | null)?.reviewerReviewsLastDay ?? 0),
+    product_reviews_last_hour: Number((anomalySnapshot as Record<string, unknown> | null)?.productReviewsLastHour ?? 0),
+    product_reviews_last_day: Number((anomalySnapshot as Record<string, unknown> | null)?.productReviewsLastDay ?? 0),
+    product_recent_five_star_ratio: Number((anomalySnapshot as Record<string, unknown> | null)?.productRecentFiveStarRatio ?? 0),
+    product_recent_one_star_ratio: Number((anomalySnapshot as Record<string, unknown> | null)?.productRecentOneStarRatio ?? 0),
+    product_verified_ratio: Number((anomalySnapshot as Record<string, unknown> | null)?.productVerifiedRatio ?? 0),
+    product_rating_shift: Number((anomalySnapshot as Record<string, unknown> | null)?.productRatingShift ?? 0),
+    maximum_similarity_score: Number((anomalySnapshot as Record<string, unknown> | null)?.maximumSimilarityScore ?? 0),
+    anomaly_score: Number((anomalySnapshot as Record<string, unknown> | null)?.anomalyScore ?? 0),
+  }
+}
+
+async function readIndependentMlArtifact() {
+  const inlineArtifact = Deno.env.get('REVIEWGUARD_ML_ARTIFACT')
+  if (inlineArtifact) return parseMlArtifactJson(inlineArtifact)
+
+  const artifactPath = Deno.env.get('REVIEWGUARD_ML_ARTIFACT_PATH')
+  if (artifactPath) {
+    try {
+      const contents = await Deno.readTextFile(artifactPath)
+      const parsedArtifact = parseMlArtifactJson(contents)
+      if (parsedArtifact) return parsedArtifact
+    } catch {
+      // Fall back to the bundled, versioned model below.
+    }
+  }
+
+  return parseMlArtifactJson(JSON.stringify(bundledMlArtifact))
+}
 async function requestGroqExplanation(review: ReviewRow, classification: ReturnType<typeof calculateReviewRisk>, extractedFeatures: Record<string, unknown>) {
   const apiKey = Deno.env.get('GROQ_API_KEY')
   if (!apiKey) throw new Error('Explanation provider is not configured')
@@ -219,6 +277,14 @@ Deno.serve(async request => {
       ruleWeights: settingRow.rule_weights || DEFAULT_CLASSIFIER_SETTINGS.ruleWeights,
     }
     const classification = calculateReviewRisk(features, settings)
+    const mlArtifact = await readIndependentMlArtifact()
+    const mlFeatureValues = buildIndependentMlFeatureMap(review, features, anomaly, {
+      reviewId: review.id,
+      rating: review.rating,
+      isVerifiedPurchase: review.is_verified_purchase,
+    })
+    const mlInference = mlArtifact ? inferMlClassification(mlArtifact, mlFeatureValues, review.review_text) : null
+    const mlPersistencePayload = buildMlPersistencePayload(mlInference)
     const { error: featureError } = await admin.from('review_feature_analysis').upsert({
       review_id: reviewId, review_length_score: features.reviewLengthScore, repetition_score: features.repetitionScore,
       promotional_language_score: features.promotionalLanguageScore, capitalization_score: features.capitalizationScore,
@@ -229,11 +295,15 @@ Deno.serve(async request => {
       account_age_risk_score: features.accountAgeRiskScore, rating_extremity_score: features.ratingExtremityScore,
       unverified_purchase_risk_score: features.unverifiedPurchaseRiskScore, product_review_burst_score: features.productReviewBurstScore,
       reviewer_credibility_score: features.reviewerCredibilityScore, detected_rules: features.detectedRules,
-      extracted_features: { ...features.extractedFeatures, featureContributions: classification.featureContributions }, updated_at: nowIso(),
+      extracted_features: {
+        ...features.extractedFeatures,
+        featureContributions: classification.featureContributions,
+        mlFeatureContributions: mlInference?.contributions ?? null,
+      }, updated_at: nowIso(),
     }, { onConflict: 'review_id' })
     if (featureError) throw featureError
     const predictionTime = nowIso()
-    const { error: predictionError } = await admin.from('reviews').update({
+    const persistenceUpdate = buildReviewPersistenceUpdate({
       model_prediction: classification.modelPrediction, model_probability: classification.modelProbability,
       model_confidence: classification.modelConfidence, rule_score: classification.ruleScore,
       text_risk_score: classification.textRiskScore, behaviour_risk_score: classification.behaviourRiskScore,
@@ -245,7 +315,8 @@ Deno.serve(async request => {
       highlighted_phrases: [], model_name: classification.classifierModelVersion,
       explanation_status: 'processing', analysis_status: 'processing', analysis_error: null,
       similarity_checked_at: analysisTime,
-    }).eq('id', reviewId)
+    }, mlInference)
+    const { error: predictionError } = await admin.from('reviews').update(persistenceUpdate).eq('id', reviewId)
     if (predictionError) throw predictionError
     deterministicSaved = true
 
@@ -304,3 +375,4 @@ Deno.serve(async request => {
     return json({ error: deterministicSaved ? 'Prediction saved, but post-analysis processing failed.' : message }, 500)
   }
 })
+

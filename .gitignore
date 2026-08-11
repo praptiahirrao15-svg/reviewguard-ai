@@ -6,6 +6,7 @@ node_modules/
 .env.*
 !.env.example
 dist/
+artifacts/ml-model.json
 coverage/
 .vite-*.log
 *.log
@@ -61,3 +62,5 @@ app-example
 # generated native folders
 /ios
 /android
+data/processed/
+data/raw/
