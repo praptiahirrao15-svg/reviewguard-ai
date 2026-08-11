@@ -7,7 +7,7 @@ import AdminProductsPage from './pages/AdminProductsPage'
 import AdminInvestigationPage from './pages/AdminInvestigationPage'
 import AdminClassificationSettingsPage from './pages/AdminClassificationSettingsPage'
 import { AdminAnalytics, AdminEmailAlerts, AdminOverview, AdminReviews } from './pages/AdminPages'
-import { LoginPage, RegisterPage } from './pages/AuthPages'
+import { ForgotPasswordPage, LoginPage, RegisterPage, ResetPasswordPage } from './pages/AuthPages'
 import DashboardPage from './pages/DashboardPage'
 import LandingPage from './pages/LandingPage'
 import NotFoundPage from './pages/NotFoundPage'
@@ -33,6 +33,8 @@ export default function App() {
     <Route index element={<LandingPage/>}/>
     <Route path="login" element={guestPage(<LoginPage/>)}/>
     <Route path="register" element={guestPage(<RegisterPage/>)}/>
+    <Route path="forgot-password" element={guestPage(<ForgotPasswordPage/>)}/>
+    <Route path="reset-password" element={<ResetPasswordPage/>}/>
     <Route path="products" element={<ProductsPage/>}/>
     <Route path="products/:id" element={<ProductDetailPage/>}/>
     <Route path="submit-review/:productId" element={customerPage(<SubmitReviewPage/>)}/>
