@@ -1,4 +1,4 @@
-import bundledMlArtifact from '../_shared/models/reviewguard-ott-tfidf-logreg-v1.json' with { type: 'json' }
+import bundledMlArtifact from '../_shared/models/reviewguard-ott-text-features-logreg-v1.json' with { type: 'json' }
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts'
 import { reviewAlertType } from '../_shared/alert-utils.ts'

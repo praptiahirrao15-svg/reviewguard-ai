@@ -5,10 +5,7 @@ import { pathToFileURL } from 'node:url'
 export interface TrainingRow {
   reviewId: string
   label: string
-  reviewTitle: string
   reviewText: string
-  rating: number
-  isVerifiedPurchase: boolean
   [key: string]: string | number | boolean | undefined
 }
 
@@ -22,6 +19,8 @@ export interface TrainingConfig {
   requireRealDataset?: boolean
   dataClassification?: string
   trainingDataType?: string
+  splitGroupByReviewId?: Record<string, string>
+  trainingMetadata?: Record<string, unknown>
 }
 
 export interface Artifact {
@@ -66,6 +65,19 @@ export interface TrainingDatasetValidationOptions {
 }
 const LABELS = ['genuine', 'suspicious', 'likely_fake']
 
+export const APPROVED_TEXT_FEATURE_NAMES = [
+  'review_length_score',
+  'repetition_score',
+  'promotional_language_score',
+  'capitalization_score',
+  'punctuation_score',
+  'spam_link_score',
+  'generic_language_score',
+  'poor_text_quality_score',
+] as const
+
+const IDENTITY_FIELDS = ['reviewId', 'label', 'reviewText']
+
 const FORBIDDEN_FIELDS = new Set([
   'admin_final_decision',
   'groq_explanation',
@@ -101,71 +113,74 @@ function standardizeValue(value: number, mean: number, deviation: number) {
   return (value - mean) / deviation
 }
 
-function parseCsv(text: string): TrainingRow[] {
-  const lines = text.trim().split(/\r?\n/).filter(Boolean)
-  if (lines.length < 2) throw new Error('Training CSV must include a header row and at least one data row')
-  const [headerLine, ...dataLines] = lines
-  const headers = headerLine.split(',').map((value) => value.trim())
-  const rows: TrainingRow[] = []
-  for (const line of dataLines) {
-    const values = line.split(',').map((value) => value.trim())
-    const row: TrainingRow = { reviewId: '', label: '', reviewTitle: '', reviewText: '', rating: 0, isVerifiedPurchase: false }
+export function parseCsvRecords(text: string): string[][] {
+  const records: string[][] = []
+  let record: string[] = []
+  let field = ''
+  let quoted = false
+
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index]
+    if (quoted) {
+      if (character === '"') {
+        if (text[index + 1] === '"') {
+          field += '"'
+          index += 1
+        } else quoted = false
+      } else field += character
+    } else if (character === '"') quoted = true
+    else if (character === ',') {
+      record.push(field)
+      field = ''
+    } else if (character === '\n') {
+      record.push(field.replace(/\r$/, ''))
+      if (record.some(value => value.length > 0)) records.push(record)
+      record = []
+      field = ''
+    } else field += character
+  }
+
+  if (quoted) throw new Error('Training CSV contains an unterminated quoted field')
+  if (field.length > 0 || record.length > 0) {
+    record.push(field.replace(/\r$/, ''))
+    if (record.some(value => value.length > 0)) records.push(record)
+  }
+  return records
+}
+
+export function parseTrainingCsv(text: string): TrainingRow[] {
+  const records = parseCsvRecords(text)
+  if (records.length < 2) throw new Error('Training CSV must include a header row and at least one data row')
+  const headers = records[0].map(value => value.trim())
+  return records.slice(1).map((values, rowIndex) => {
+    if (values.length !== headers.length) {
+      throw new Error(`Training CSV row ${rowIndex + 2} has ${values.length} fields; expected ${headers.length}`)
+    }
+    const row: TrainingRow = { reviewId: '', label: '', reviewText: '' }
     headers.forEach((header, index) => {
       const value = values[index] ?? ''
       if (header === 'reviewId' || header === 'review_id') row.reviewId = value
       else if (header === 'label') row.label = value
-      else if (header === 'reviewTitle' || header === 'review_title') row.reviewTitle = value
       else if (header === 'reviewText' || header === 'review_text') row.reviewText = value
-      else if (header === 'rating') row.rating = Number.parseFloat(value) || 0
-      else if (header === 'isVerifiedPurchase' || header === 'is_verified_purchase') row.isVerifiedPurchase = value === 'true' || value === '1'
-      else if (header === 'review_length_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'repetition_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'promotional_language_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'capitalization_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'punctuation_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'spam_link_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'rating_sentiment_mismatch_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'generic_language_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'product_relevance_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'exact_duplicate_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'near_duplicate_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'review_frequency_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'account_age_risk_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'rating_extremity_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'unverified_purchase_risk_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'product_review_burst_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'reviewer_credibility_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'poor_text_quality_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'cross_product_duplicate_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'rating_manipulation_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'abnormal_verified_ratio_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'reviewer_reviews_last_hour') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'reviewer_reviews_last_day') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'product_reviews_last_hour') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'product_reviews_last_day') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'product_recent_five_star_ratio') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'product_recent_one_star_ratio') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'product_verified_ratio') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'product_rating_shift') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'maximum_similarity_score') row[header] = Number.parseFloat(value) || 0
-      else if (header === 'anomaly_score') row[header] = Number.parseFloat(value) || 0
-      else row[header] = Number.parseFloat(value) || value
+      else if ((APPROVED_TEXT_FEATURE_NAMES as readonly string[]).includes(header)) {
+        const numeric = Number.parseFloat(value)
+        row[header] = Number.isFinite(numeric) ? numeric : Number.NaN
+      } else row[header] = value
     })
-    rows.push(row)
-  }
-  return rows
+    return row
+  })
 }
 
 function validateRows(rows: TrainingRow[]) {
   const headers = Object.keys(rows[0] ?? {})
-  const missing = ['reviewId', 'label', 'rating', 'isVerifiedPurchase'].filter((field) => !headers.includes(field))
+  const missing = [...IDENTITY_FIELDS, ...APPROVED_TEXT_FEATURE_NAMES].filter((field) => !headers.includes(field))
   if (missing.length) throw new Error(`Training rows are missing required columns: ${missing.join(', ')}`)
   for (const field of FORBIDDEN_FIELDS) {
     if (headers.includes(field)) throw new Error(`Training data contains forbidden leakage field: ${field}`)
   }
-  return headers.filter((header) =>
-    !['reviewId', 'label', 'reviewTitle', 'reviewText', 'rating', 'isVerifiedPurchase'].includes(header)
-  )
+  const unexpected = headers.filter(header => !IDENTITY_FIELDS.includes(header) && !(APPROVED_TEXT_FEATURE_NAMES as readonly string[]).includes(header))
+  if (unexpected.length) throw new Error(`Training data contains non-approved columns: ${unexpected.join(', ')}`)
+  return [...APPROVED_TEXT_FEATURE_NAMES]
 }
 
 export function validateTrainingDataset(rows: TrainingRow[], options: TrainingDatasetValidationOptions = {}): TrainingDatasetValidationReport {
@@ -181,10 +196,20 @@ export function validateTrainingDataset(rows: TrainingRow[], options: TrainingDa
   const reviewIds = rows.map((row) => row.reviewId?.toString().trim())
   const duplicateReviewIds = reviewIds.filter((reviewId, index) => reviewId && reviewIds.indexOf(reviewId) !== index).length
   const headers = Object.keys(rows[0] ?? {})
-  const missing = ['reviewId', 'label', 'rating', 'isVerifiedPurchase'].filter((field) => !headers.includes(field))
+  const missing = [...IDENTITY_FIELDS, ...APPROVED_TEXT_FEATURE_NAMES].filter((field) => !headers.includes(field))
   if (missing.length) errors.push(`Training rows are missing required columns: ${missing.join(', ')}`)
   for (const field of FORBIDDEN_FIELDS) {
     if (headers.includes(field)) errors.push(`Training data contains forbidden leakage field: ${field}`)
+  }
+  const unexpected = headers.filter(header => !IDENTITY_FIELDS.includes(header) && !(APPROVED_TEXT_FEATURE_NAMES as readonly string[]).includes(header))
+  if (unexpected.length) errors.push(`Training data contains non-approved columns: ${unexpected.join(', ')}`)
+  for (const row of rows) {
+    for (const featureName of APPROVED_TEXT_FEATURE_NAMES) {
+      if (typeof row[featureName] !== 'number' || !Number.isFinite(row[featureName])) {
+        errors.push(`Training data contains a non-numeric value for ${featureName}`)
+        break
+      }
+    }
   }
   const invalidLabels = normalizedLabels.filter((label) => label !== undefined && !LABELS.includes(label))
   if (invalidLabels.length) errors.push(`Training data contains unsupported labels: ${invalidLabels.join(', ')}`)
@@ -194,7 +219,7 @@ export function validateTrainingDataset(rows: TrainingRow[], options: TrainingDa
     if (presentLabels.length < 2) errors.push('Real labelled training data must contain at least two distinct classes')
     const classCounts = presentLabels.map((label) => labelDistribution[label] ?? 0)
     if (classCounts.some((count) => count < minimumClassSize)) errors.push(`Class balance is too weak for a real labelled training set: each class needs at least ${minimumClassSize} samples`)
-    const smallestCount = Math.min(...classCounts, 0)
+    const smallestCount = classCounts.length ? Math.min(...classCounts) : 0
     if (smallestCount > 0 && smallestCount < 4) errors.push('Class balance is too skewed for a real labelled training set')
   }
   if (duplicateReviewIds > 0) errors.push(`Duplicate review identifiers detected: ${duplicateReviewIds}`)
@@ -204,9 +229,7 @@ export function validateTrainingDataset(rows: TrainingRow[], options: TrainingDa
     summary: {
       rowCount: rows.length,
       labelDistribution,
-      featureCount: headers.filter((header) =>
-        !['reviewId', 'label', 'reviewTitle', 'reviewText', 'rating', 'isVerifiedPurchase'].includes(header)
-      ).length,
+      featureCount: APPROVED_TEXT_FEATURE_NAMES.filter(header => headers.includes(header)).length,
       duplicateReviewIds,
     },
   }
@@ -220,14 +243,41 @@ function createSeededRandom(seed: number) {
   }
 }
 
-function splitRows(rows: TrainingRow[], testSize: number, seed: number) {
+function splitRows(rows: TrainingRow[], testSize: number, seed: number, splitGroupByReviewId?: Record<string, string>) {
   const random = createSeededRandom(seed)
+  if (splitGroupByReviewId) {
+    const groups = new Map<string, TrainingRow[]>()
+    for (const row of rows) {
+      const groupId = splitGroupByReviewId[row.reviewId]
+      if (!groupId) throw new Error(`Missing split group for review: ${row.reviewId}`)
+      groups.set(groupId, [...(groups.get(groupId) ?? []), row])
+    }
+    const randomizedGroups = [...groups.entries()]
+      .map(([groupId, groupRows]) => ({ groupId, groupRows, sortKey: random() }))
+      .sort((left, right) => left.sortKey - right.sortKey)
+    const target = Math.max(1, Math.floor(rows.length * testSize))
+    const testGroups = new Set<string>()
+    let testCount = 0
+    for (const group of randomizedGroups) {
+      if (testCount >= target) break
+      testGroups.add(group.groupId)
+      testCount += group.groupRows.length
+    }
+    const trainRows = rows.filter(row => !testGroups.has(splitGroupByReviewId[row.reviewId]))
+    const testRows = rows.filter(row => testGroups.has(splitGroupByReviewId[row.reviewId]))
+    for (const label of ['genuine', 'likely_fake']) {
+      if (!trainRows.some(row => row.label === label) || !testRows.some(row => row.label === label)) {
+        throw new Error(`Group-aware split lost class "${label}" from train or test set`)
+      }
+    }
+    return { trainRows, testRows, trainGroupCount: groups.size - testGroups.size, testGroupCount: testGroups.size }
+  }
   const randomized = rows.map((row) => ({ row, sortKey: random() }))
   randomized.sort((left, right) => left.sortKey - right.sortKey)
   const splitIndex = Math.max(1, Math.floor(randomized.length * testSize))
   const trainRows = randomized.slice(splitIndex).map((item) => item.row)
   const testRows = randomized.slice(0, splitIndex).map((item) => item.row)
-  return { trainRows, testRows }
+  return { trainRows, testRows, trainGroupCount: undefined, testGroupCount: undefined }
 }
 
 function buildFeatureVector(row: TrainingRow, featureNames: string[]) {
@@ -269,7 +319,7 @@ function trainLogisticRegression(trainFeatures: number[][], trainLabels: number[
   const weights = featureNames.map((_, index) => (index % 2 === 0 ? 0.02 : -0.01) + (seed % 11) / 1000)
   let intercept = 0.0
   const learningRate = 0.05
-  const iterations = 120
+  const iterations = 2000
   for (let step = 0; step < iterations; step += 1) {
     const weightGradients = weights.map(() => 0)
     let interceptGradient = 0
@@ -320,14 +370,15 @@ function computeEvaluation(rows: TrainingRow[], probabilities: number[], thresho
     f1: round(f1),
     sampleCount: rows.length,
     confusionMatrix: {
-      genuine: predictions.filter((prediction, index) => prediction === 'genuine' && labels[index] !== 'likely_fake').length,
-      suspicious: 0,
-      likelyFake: predictions.filter((prediction) => prediction === 'likely_fake').length,
+      trueNegative: predictions.filter((prediction, index) => prediction === 'genuine' && labels[index] !== 'likely_fake').length,
+      falsePositive,
+      falseNegative,
+      truePositive,
     },
   }
 }
 
-function buildArtifact(config: TrainingConfig, featureNames: string[], coefficients: number[], intercept: number, means: Record<string, number>, deviations: Record<string, number>, evaluation: Record<string, unknown>, trainingRows: TrainingRow[], testRows: TrainingRow[]) {
+function buildArtifact(config: TrainingConfig, featureNames: string[], coefficients: number[], intercept: number, means: Record<string, number>, deviations: Record<string, number>, evaluation: Record<string, unknown>, trainingRows: TrainingRow[], testRows: TrainingRow[], splitMetadata: { trainGroupCount?: number; testGroupCount?: number }) {
   const artifact: Artifact = {
     modelType: 'logistic_regression',
     modelVersion: config.modelVersion,
@@ -337,16 +388,22 @@ function buildArtifact(config: TrainingConfig, featureNames: string[], coefficie
     means: Object.fromEntries(Object.entries(means).map(([key, value]) => [featureNames[Number(key)] ?? key, round(value)])),
     standardDeviations: Object.fromEntries(Object.entries(deviations).map(([key, value]) => [featureNames[Number(key)] ?? key, round(value)])),
     classificationThreshold: config.classificationThreshold ?? 0.5,
-    labelMapping: Object.fromEntries(LABELS.map((label, index) => [label, index])),
+    labelMapping: { genuine: 0, likely_fake: 1 },
     dataClassification: config.dataClassification ?? 'TEST/SMOKE DATA ONLY',
     trainingDataType: config.trainingDataType ?? 'test_fixture',
     trainingMetadata: {
-      source: config.inputPath,
+      source: path.relative(process.cwd(), config.inputPath).replace(/\\/g, '/'),
       randomSeed: config.randomSeed ?? 7,
       trainSampleCount: trainingRows.length,
       testSampleCount: testRows.length,
       positiveClass: 'likely_fake',
       featureCount: featureNames.length,
+      splitStrategy: config.splitGroupByReviewId ? 'group-aware holdout' : 'seeded random holdout',
+      ...(splitMetadata.trainGroupCount === undefined ? {} : {
+        trainGroupCount: splitMetadata.trainGroupCount,
+        testGroupCount: splitMetadata.testGroupCount,
+      }),
+      ...config.trainingMetadata,
     },
     evaluation,
   }
@@ -354,13 +411,18 @@ function buildArtifact(config: TrainingConfig, featureNames: string[], coefficie
 }
 
 export function trainMlPipeline(config: TrainingConfig) {
-  const rows = parseCsv(readFileSync(config.inputPath, 'utf8'))
+  const rows = parseTrainingCsv(readFileSync(config.inputPath, 'utf8'))
   const featureNames = validateRows(rows)
   const validationReport = validateTrainingDataset(rows, { strict: config.requireRealDataset ?? false })
   if (config.requireRealDataset && !validationReport.isValid) {
     throw new Error(`Real labelled dataset validation failed: ${validationReport.errors.join('; ')}`)
   }
-  const { trainRows, testRows } = splitRows(rows, config.testSize ?? 0.25, config.randomSeed ?? 7)
+  const { trainRows, testRows, trainGroupCount, testGroupCount } = splitRows(
+    rows,
+    config.testSize ?? 0.25,
+    config.randomSeed ?? 7,
+    config.splitGroupByReviewId,
+  )
   const trainFeatures = trainRows.map((row) => buildFeatureVector(row, featureNames))
   const testFeatures = testRows.map((row) => buildFeatureVector(row, featureNames))
   const trainLabels = trainRows.map((row) => (row.label.toLowerCase() === 'likely_fake' ? 1 : 0))
@@ -371,7 +433,7 @@ export function trainMlPipeline(config: TrainingConfig) {
   const { weights, intercept } = trainLogisticRegression(standardizedTrain, trainLabels, featureNames, config.randomSeed ?? 7)
   const probabilities = computeProbabilities(standardizedTest, weights, intercept)
   const evaluation = computeEvaluation(testRows, probabilities, config.classificationThreshold ?? 0.5)
-  const artifact = buildArtifact(config, featureNames, weights, intercept, means, standardDeviations, evaluation, trainRows, testRows)
+  const artifact = buildArtifact(config, featureNames, weights, intercept, means, standardDeviations, evaluation, trainRows, testRows, { trainGroupCount, testGroupCount })
   const outputPath = path.resolve(config.outputPath)
   mkdirSync(path.dirname(outputPath), { recursive: true })
   writeFileSync(outputPath, JSON.stringify(artifact, null, 2), 'utf8')
@@ -400,9 +462,9 @@ export function calculateMlInference(model: Artifact, row: TrainingRow): ModelRe
 
 export function createTrainingFixtureRows() {
   return [
-    { reviewId: 'review-001', label: 'genuine', reviewTitle: 'Great fit', reviewText: 'The headphones fit well and the battery lasted through travel', rating: 5, isVerifiedPurchase: true, review_length_score: 20, repetition_score: 10, promotional_language_score: 0, capitalization_score: 0, punctuation_score: 0, spam_link_score: 0, rating_sentiment_mismatch_score: 0, generic_language_score: 10, product_relevance_score: 90, exact_duplicate_score: 0, near_duplicate_score: 0, review_frequency_score: 2, account_age_risk_score: 10, rating_extremity_score: 0, unverified_purchase_risk_score: 0, product_review_burst_score: 5, reviewer_credibility_score: 90, poor_text_quality_score: 15, cross_product_duplicate_score: 0, rating_manipulation_score: 0, abnormal_verified_ratio_score: 0, reviewer_reviews_last_hour: 0, reviewer_reviews_last_day: 0, product_reviews_last_hour: 0, product_reviews_last_day: 0, product_recent_five_star_ratio: 0, product_recent_one_star_ratio: 0, product_verified_ratio: 100, product_rating_shift: 0, maximum_similarity_score: 0, anomaly_score: 5 },
-    { reviewId: 'review-002', label: 'likely_fake', reviewTitle: 'Best ever deal', reviewText: 'Buy now today and get the best ever deal guaranteed', rating: 5, isVerifiedPurchase: false, review_length_score: 25, repetition_score: 70, promotional_language_score: 100, capitalization_score: 0, punctuation_score: 10, spam_link_score: 0, rating_sentiment_mismatch_score: 0, generic_language_score: 70, product_relevance_score: 20, exact_duplicate_score: 100, near_duplicate_score: 100, review_frequency_score: 25, account_age_risk_score: 85, rating_extremity_score: 0, unverified_purchase_risk_score: 80, product_review_burst_score: 75, reviewer_credibility_score: 40, poor_text_quality_score: 90, cross_product_duplicate_score: 100, rating_manipulation_score: 75, abnormal_verified_ratio_score: 90, reviewer_reviews_last_hour: 8, reviewer_reviews_last_day: 12, product_reviews_last_hour: 15, product_reviews_last_day: 20, product_recent_five_star_ratio: 100, product_recent_one_star_ratio: 0, product_verified_ratio: 20, product_rating_shift: -5, maximum_similarity_score: 100, anomaly_score: 88 },
-    { reviewId: 'review-003', label: 'suspicious', reviewTitle: 'Good but odd', reviewText: 'The product seemed fine but the review pattern looked unusual and repeated quickly', rating: 4, isVerifiedPurchase: true, review_length_score: 30, repetition_score: 50, promotional_language_score: 20, capitalization_score: 0, punctuation_score: 0, spam_link_score: 0, rating_sentiment_mismatch_score: 0, generic_language_score: 25, product_relevance_score: 60, exact_duplicate_score: 60, near_duplicate_score: 50, review_frequency_score: 15, account_age_risk_score: 50, rating_extremity_score: 45, unverified_purchase_risk_score: 20, product_review_burst_score: 35, reviewer_credibility_score: 60, poor_text_quality_score: 50, cross_product_duplicate_score: 30, rating_manipulation_score: 10, abnormal_verified_ratio_score: 10, reviewer_reviews_last_hour: 2, reviewer_reviews_last_day: 3, product_reviews_last_hour: 1, product_reviews_last_day: 2, product_recent_five_star_ratio: 40, product_recent_one_star_ratio: 10, product_verified_ratio: 70, product_rating_shift: 2, maximum_similarity_score: 60, anomaly_score: 35 },
+    { reviewId: 'review-001', label: 'genuine', reviewText: 'The headphones fit well and the battery lasted through travel', review_length_score: 20, repetition_score: 10, promotional_language_score: 0, capitalization_score: 0, punctuation_score: 0, spam_link_score: 0, generic_language_score: 10, poor_text_quality_score: 15 },
+    { reviewId: 'review-002', label: 'likely_fake', reviewText: 'Buy now today and get the best ever deal guaranteed', review_length_score: 25, repetition_score: 70, promotional_language_score: 100, capitalization_score: 0, punctuation_score: 10, spam_link_score: 0, generic_language_score: 70, poor_text_quality_score: 90 },
+    { reviewId: 'review-003', label: 'suspicious', reviewText: 'The product seemed fine but the review pattern looked unusual and repeated quickly', review_length_score: 30, repetition_score: 50, promotional_language_score: 20, capitalization_score: 0, punctuation_score: 0, spam_link_score: 0, generic_language_score: 25, poor_text_quality_score: 50 },
   ]
 }
 

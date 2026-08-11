@@ -1,0 +1,84 @@
+{
+  "modelType": "logistic_regression",
+  "modelVersion": "reviewguard-ott-text-features-logreg-v1.0.0",
+  "featureNames": [
+    "review_length_score",
+    "repetition_score",
+    "promotional_language_score",
+    "capitalization_score",
+    "punctuation_score",
+    "spam_link_score",
+    "generic_language_score",
+    "poor_text_quality_score"
+  ],
+  "coefficients": {
+    "review_length_score": 0.026,
+    "repetition_score": 0.143229,
+    "promotional_language_score": 0.029587,
+    "capitalization_score": 0.107646,
+    "punctuation_score": -0.405374,
+    "spam_link_score": -0.125983,
+    "generic_language_score": -0.079869,
+    "poor_text_quality_score": 0.09085
+  },
+  "intercept": -0.014432,
+  "means": {
+    "review_length_score": 0,
+    "repetition_score": 59.4113,
+    "promotional_language_score": 0.0875,
+    "capitalization_score": 0.087017,
+    "punctuation_score": 4.126667,
+    "spam_link_score": 0.058333,
+    "generic_language_score": 0.906667,
+    "poor_text_quality_score": 12.108967
+  },
+  "standardDeviations": {
+    "review_length_score": 1,
+    "repetition_score": 15.651973,
+    "promotional_language_score": 1.74854,
+    "capitalization_score": 2.889463,
+    "punctuation_score": 15.151907,
+    "spam_link_score": 2.020726,
+    "generic_language_score": 5.311761,
+    "poor_text_quality_score": 3.396278
+  },
+  "classificationThreshold": 0.5,
+  "labelMapping": {
+    "genuine": 0,
+    "likely_fake": 1
+  },
+  "dataClassification": "INDEPENDENT PUBLIC LABELLED DATASET",
+  "trainingDataType": "independent_public_dataset",
+  "trainingMetadata": {
+    "source": "data/processed/ott-reviewguard-features.csv",
+    "randomSeed": 17,
+    "trainSampleCount": 1200,
+    "testSampleCount": 400,
+    "positiveClass": "likely_fake",
+    "featureCount": 8,
+    "splitStrategy": "group-aware holdout by product_id/hotel",
+    "trainGroupCount": 15,
+    "testGroupCount": 5,
+    "datasetName": "Ott Deceptive Opinion Spam Corpus",
+    "datasetDomain": "hotel reviews",
+    "sourceFile": "data/processed/ott-reviewguard.csv",
+    "limitations": [
+      "The corpus contains hotel reviews, while ReviewGuard targets broader e-commerce reviews.",
+      "Only eight ReviewGuard text-derived scores are predictive inputs; product_id is used only for splitting.",
+      "Dataset polarity and source columns are excluded from predictive features."
+    ]
+  },
+  "evaluation": {
+    "accuracy": 0.535,
+    "precision": 0.527344,
+    "recall": 0.675,
+    "f1": 0.592105,
+    "sampleCount": 400,
+    "confusionMatrix": {
+      "trueNegative": 79,
+      "falsePositive": 121,
+      "falseNegative": 65,
+      "truePositive": 135
+    }
+  }
+}

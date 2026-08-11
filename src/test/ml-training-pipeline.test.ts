@@ -4,8 +4,14 @@ import { calculateMlInference, createTrainingFixtureRows, trainMlPipeline } from
 describe('lightweight TypeScript ML training pipeline', () => {
   it('keeps deterministic feature ordering and rejects leakage fields', () => {
     const artifact = trainMlPipeline({ inputPath: 'scripts/tests/ml-training-pipeline-fixture.csv', outputPath: 'artifacts/ml-model.json', modelVersion: 'reviewguard-ml-logreg-v0.1.0', randomSeed: 7, classificationThreshold: 0.5 })
-    expect(artifact.featureNames).toEqual(expect.arrayContaining(['review_length_score', 'anomaly_score']))
-    expect(artifact.featureNames[0]).toBe('rating')
+    expect(artifact.featureNames).toEqual([
+      'review_length_score', 'repetition_score', 'promotional_language_score',
+      'capitalization_score', 'punctuation_score', 'spam_link_score',
+      'generic_language_score', 'poor_text_quality_score',
+    ])
+    expect(artifact.featureNames).not.toContain('rating')
+    expect(artifact.featureNames).not.toContain('isVerifiedPurchase')
+    expect(artifact.featureNames).not.toContain('reviewText')
     expect(artifact.featureNames).not.toContain('deterministic_prediction')
     expect(artifact.featureNames).not.toContain('groq_explanation')
   })
@@ -21,6 +27,7 @@ describe('lightweight TypeScript ML training pipeline', () => {
     expect(artifact.trainingMetadata).toBeDefined()
     expect(artifact.dataClassification).toBe('TEST/SMOKE DATA ONLY')
     expect(artifact.trainingDataType).toBe('test_fixture')
+    expect(artifact.evaluation.sampleCount).toBe(1)
   })
 
   it('calculates sigmoid-based probability, prediction, confidence, and feature contributions', () => {
